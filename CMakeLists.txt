@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.22)
+project(InYourPhase VERSION 0.1.0)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+include(FetchContent)
+
+# JUCE and clap-juce-extensions: local checkouts (-DJUCE_DIR=..., -DCLAP_JUCE_EXTENSIONS_DIR=...) or from GitHub
+if(DEFINED JUCE_DIR)
+    add_subdirectory(${JUCE_DIR} JUCE)
+else()
+    FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4 GIT_SHALLOW ON)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+if(MINGW)
+    set(IP_CLAP OFF)     # the cross build from Linux makes the VST3; the CLAP comes from the MSVC build
+elseif(DEFINED CLAP_JUCE_EXTENSIONS_DIR)
+    set(IP_CLAP ON)
+    set(IP_CJE ${CLAP_JUCE_EXTENSIONS_DIR})
+    add_subdirectory(${IP_CJE} clap-juce-extensions EXCLUDE_FROM_ALL)
+else()
+    set(IP_CLAP ON)
+    FetchContent_Declare(clap_juce_extensions GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+        GIT_TAG cacbc07d54a86f35c2c4430ab37cdb57b6b746da GIT_SUBMODULES_RECURSE ON)
+    FetchContent_GetProperties(clap_juce_extensions)
+    if(NOT clap_juce_extensions_POPULATED)
+        FetchContent_Populate(clap_juce_extensions)
+        add_subdirectory(${clap_juce_extensions_SOURCE_DIR} ${clap_juce_extensions_BINARY_DIR} EXCLUDE_FROM_ALL)
+    endif()
+    set(IP_CJE ${clap_juce_extensions_SOURCE_DIR})
+endif()
+
+juce_add_binary_data(phase_data HEADER_NAME PhaseData.h NAMESPACE PhaseData SOURCES
+    Source/assets/PhaseSans-400.ttf Source/assets/PhaseSans-500.ttf)
+set_target_properties(phase_data PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set(IP_SOURCES Source/Align.cpp Source/Dust.cpp Source/Processor.cpp Source/Editor.cpp)
+if(MINGW)
+    list(APPEND IP_SOURCES Source/MinGWSupport.cpp)
+endif()
+if(NOT MSVC)
+    set_source_files_properties(Source/Align.cpp Source/Dust.cpp PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-fno-trapping-math")
+endif()
+if(CMAKE_CROSSCOMPILING)
+    set(IP_MANIFEST FALSE)     # a foreign plug-in cannot be run to write its moduleinfo
+else()
+    set(IP_MANIFEST TRUE)
+endif()
+
+set(IP_FORMATS VST3)
+if(APPLE)
+    list(APPEND IP_FORMATS AU)
+endif()
+set(IP_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+set(IP_MODULES juce::juce_audio_utils)
+juce_add_plugin(InYourPhase
+    COMPANY_NAME "Fybel Audio" BUNDLE_ID "com.fybelaudio.inyourphase" PLUGIN_MANUFACTURER_CODE Fybl PLUGIN_CODE Iyph
+    FORMATS ${IP_FORMATS} PRODUCT_NAME "In-Your-Phase" IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
+    VST3_CATEGORIES Fx Tools AU_MAIN_TYPE kAudioUnitType_Effect COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_AUTO_MANIFEST ${IP_MANIFEST} ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Source/assets/icon.png")
+target_sources(InYourPhase PRIVATE ${IP_SOURCES})
+target_compile_definitions(InYourPhase PUBLIC ${IP_DEFS})
+target_link_libraries(InYourPhase PRIVATE phase_data ${IP_MODULES} PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
+if(IP_CLAP)
+    clap_juce_extensions_plugin(TARGET InYourPhase CLAP_ID "com.fybelaudio.inyourphase" CLAP_FEATURES audio-effect utility stereo CLAP_USE_JUCE_PARAMETER_RANGES DISCRETE)
+endif()
+
+# ---- tests
+juce_add_console_app(phase_sound_test PRODUCT_NAME "phase_sound_test")
+target_sources(phase_sound_test PRIVATE tools/sound_test.cpp Source/Align.cpp $<$<BOOL:${MINGW}>:Source/MinGWSupport.cpp>)
+target_compile_definitions(phase_sound_test PRIVATE ${IP_DEFS})
+target_link_libraries(phase_sound_test PRIVATE juce::juce_audio_formats juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags)
+if(IP_CLAP)
+    add_executable(phase_clap_test tools/clap_host_test.cpp)
+    target_include_directories(phase_clap_test PRIVATE ${IP_CJE}/clap-libs/clap/include)
+    target_link_libraries(phase_clap_test PRIVATE ${CMAKE_DL_LIBS})
+endif()
+juce_add_console_app(phase_host_test PRODUCT_NAME "phase_host_test")
+target_sources(phase_host_test PRIVATE tools/host_test.cpp $<$<BOOL:${MINGW}>:Source/MinGWSupport.cpp>)
+target_compile_definitions(phase_host_test PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1 ${IP_DEFS})
+target_link_libraries(phase_host_test PRIVATE juce::juce_audio_processors juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags)
+
+# ---- pictures and films of the real plug-in, and the test with a mouse
+juce_add_console_app(phase_film PRODUCT_NAME "phase_film")
+target_sources(phase_film PRIVATE tools/film.cpp ${IP_SOURCES})
+target_include_directories(phase_film PRIVATE Source)
+target_compile_definitions(phase_film PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 ${IP_DEFS} JucePlugin_Name="In-Your-Phase" JucePlugin_Build_Standalone=0)
+target_link_libraries(phase_film PRIVATE phase_data ${IP_MODULES} PUBLIC juce::juce_recommended_config_flags)
